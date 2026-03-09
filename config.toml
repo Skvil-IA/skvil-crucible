@@ -1,0 +1,17 @@
+listen = "0.0.0.0:4000"
+database_url = "sqlite:./data/crucible.db"
+
+# skvil main API (for certification callbacks)
+skvil_api_url = "https://api.skvil.com"
+skvil_admin_secret = "change-me"
+
+# EvilFactory (dynamic analysis — not yet configured)
+# evil_factory_url = "http://localhost:8180"
+# evil_factory_api_key = ""
+
+# Worker settings
+worker_threads = 4
+recert_interval_hours = 24
+clone_timeout_secs = 30
+max_file_size_bytes = 52428800   # 50 MB
+max_files_per_skill = 1000

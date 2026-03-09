@@ -1,0 +1,83 @@
+[package]
+name = "skvil-crucible"
+version = "0.1.0"
+edition = "2021"
+description = "skvil certification pipeline — deep skill analysis engine"
+
+[[bin]]
+name = "skvil-crucible"
+path = "src/main.rs"
+
+[dependencies]
+# HTTP server
+axum = "0.7"
+tower-http = { version = "0.5", features = ["cors", "trace"] }
+tokio = { version = "1", features = ["full"] }
+
+# Parallel CPU-bound analysis
+rayon = "1"
+
+# Pattern matching (compiled at init)
+regex = "1"
+once_cell = "1"
+
+# Hashing
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+
+# URL parsing (callback validation)
+url = "2"
+
+# Database (job queue + certificate store)
+sqlx = { version = "0.7", features = ["sqlite", "runtime-tokio", "macros", "chrono"] }
+
+# HTTP client (skvil API + EvilFactory) — rustls avoids OpenSSL system dep
+reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
+
+# Serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Config
+toml = "0.8"
+
+# IDs
+uuid = { version = "1", features = ["v4"] }
+
+# Observability
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Error handling
+anyhow = "1"
+thiserror = "1"
+
+# Time
+chrono = { version = "0.4", features = ["serde"] }
+
+# Async stream combinators (buffer_unordered for AI triage)
+futures = "0.3"
+
+# Temp dirs for skill download / extraction
+tempfile = "3"
+
+# Tarball extraction (GitHub archive download)
+flate2 = "1"
+tar = "0.4"
+
+# ZIP extraction (ClawHub skill downloads) — minimal features, no OpenSSL
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+# Random proxy selection (ClawHub proxy rotation)
+rand = "0.8"
+
+# Solana on-chain certification (SPL Memo)
+solana-client = "2"
+solana-sdk    = "2"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true

@@ -1,0 +1,225 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format check
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy -- -D warnings
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run tests
+        run: cargo test
+
+  deploy:
+    name: Build & Deploy
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Notify deploy started
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+        run: |
+          python3 << 'PYEOF'
+          import json, subprocess, os
+          repo   = os.environ.get('GITHUB_REPOSITORY', 'Skvil-IA/skvil-crucible')
+          sha    = os.environ.get('GITHUB_SHA', '')
+          run_id = os.environ.get('GITHUB_RUN_ID', '')
+          actor  = os.environ.get('GITHUB_ACTOR', '?')
+          msg    = os.environ['COMMIT_MSG'].split('\n')[0][:100]
+          run_url    = f'https://github.com/{repo}/actions/runs/{run_id}'
+          commit_url = f'https://github.com/{repo}/commit/{sha}'
+          payload = {
+              'embeds': [{
+                  'title': '🚀 Deploy iniciado — Crucible',
+                  'description': f'`{msg}`',
+                  'color': 16098851,
+                  'fields': [
+                      {'name': '✅ Lint + Tests', 'value': 'Passaram', 'inline': True},
+                      {'name': 'Commit', 'value': f'[`{sha[:7]}`]({commit_url})', 'inline': True},
+                      {'name': 'Por', 'value': actor, 'inline': True},
+                      {'name': '🔗 Pipeline', 'value': f'[Acompanhar →]({run_url})', 'inline': False},
+                  ],
+                  'footer': {'text': 'skvil.com'},
+              }]
+          }
+          subprocess.run(['curl', '-sf', '-X', 'POST', os.environ['DISCORD_WEBHOOK'],
+                          '-H', 'Content-Type: application/json',
+                          '-d', json.dumps(payload)])
+          PYEOF
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Deploy to VPS
+        env:
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          echo "$SSH_KEY" > /tmp/deploy_key
+          chmod 600 /tmp/deploy_key
+
+          # Pre-flight: ensure config.toml exists before touching the binary
+          ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no root@$VPS_HOST '
+            test -f /opt/skvil-crucible/config.toml || {
+              echo "ERROR: /opt/skvil-crucible/config.toml not found on VPS."
+              echo "Create it manually before deploying (see CLAUDE.md for required fields)."
+              exit 1
+            }
+          '
+
+          # Upload binary with a .new suffix (atomic swap)
+          scp -i /tmp/deploy_key -o StrictHostKeyChecking=no \
+            target/release/skvil-crucible \
+            root@$VPS_HOST:/opt/skvil-crucible/skvil-crucible.new
+
+          # Upload systemd service files
+          scp -i /tmp/deploy_key -o StrictHostKeyChecking=no \
+            deploy/skvil-crucible-blue.service \
+            deploy/skvil-crucible-green.service \
+            root@$VPS_HOST:/etc/systemd/system/
+
+          # Rolling restart — blue then green (zero downtime)
+          ssh -i /tmp/deploy_key -o StrictHostKeyChecking=no root@$VPS_HOST '
+            set -e
+            mv /opt/skvil-crucible/skvil-crucible.new /opt/skvil-crucible/skvil-crucible
+            systemctl daemon-reload
+
+            # Migrate from single service to blue-green (first deploy only)
+            if systemctl is-active --quiet skvil-crucible 2>/dev/null; then
+              echo "Migrating from single service to blue-green..."
+              systemctl stop skvil-crucible
+              systemctl disable skvil-crucible 2>/dev/null || true
+            fi
+
+            # Ensure both services are enabled
+            systemctl enable skvil-crucible-blue skvil-crucible-green 2>/dev/null || true
+
+            # Blue: restart (green holds traffic if already running)
+            systemctl restart skvil-crucible-blue
+            sleep 3
+            curl -sf http://127.0.0.1:4000/health | grep -q "ok" || {
+              echo "FAIL: blue health check failed"
+              journalctl -u skvil-crucible-blue -n 20 --no-pager
+              exit 1
+            }
+            echo "Blue healthy"
+
+            # Green: restart (blue already serves with new binary)
+            systemctl restart skvil-crucible-green
+            sleep 3
+            curl -sf http://127.0.0.1:4001/health | grep -q "ok" || {
+              echo "FAIL: green health check failed"
+              journalctl -u skvil-crucible-green -n 20 --no-pager
+              exit 1
+            }
+            echo "Green healthy"
+
+            echo "Rolling restart complete — zero downtime"
+          '
+
+          rm -f /tmp/deploy_key
+
+  notify:
+    needs: [lint, test, deploy]
+    if: github.event_name == 'push' && always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Notify result
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          LINT_RESULT: ${{ needs.lint.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+        run: |
+          python3 << 'PYEOF'
+          import json, subprocess, os
+
+          def emoji(r):
+              return {'success': '✅', 'failure': '❌', 'skipped': '—', 'cancelled': '🚫'}.get(r, '❓')
+
+          lint   = os.environ['LINT_RESULT']
+          test   = os.environ['TEST_RESULT']
+          deploy = os.environ['DEPLOY_RESULT']
+
+          repo   = os.environ.get('GITHUB_REPOSITORY', 'Skvil-IA/skvil-crucible')
+          sha    = os.environ.get('GITHUB_SHA', '')
+          run_id = os.environ.get('GITHUB_RUN_ID', '')
+          actor  = os.environ.get('GITHUB_ACTOR', '?')
+          msg    = os.environ['COMMIT_MSG'].split('\n')[0][:100]
+
+          run_url    = f'https://github.com/{repo}/actions/runs/{run_id}'
+          commit_url = f'https://github.com/{repo}/commit/{sha}'
+
+          failed = [j for j, r in [('lint', lint), ('tests', test), ('deploy', deploy)]
+                    if r == 'failure']
+
+          pipeline = f'Lint {emoji(lint)}  Tests {emoji(test)}  Deploy {emoji(deploy)}'
+
+          if not failed:
+              title = '✅ Deploy concluído — Crucible'
+              color = 3066993
+          else:
+              title = f'❌ Deploy falhou — Crucible ({", ".join(failed)})'
+              color = 15158332
+
+          fields = [
+              {'name': '📋 Pipeline', 'value': pipeline, 'inline': False},
+              {'name': 'Commit', 'value': f'[`{sha[:7]}`]({commit_url})', 'inline': True},
+              {'name': 'Por',    'value': actor, 'inline': True},
+              {'name': '🔗 Logs', 'value': f'[Ver Actions →]({run_url})', 'inline': True},
+          ]
+
+          payload = {
+              'embeds': [{
+                  'title': title,
+                  'description': f'`{msg}`',
+                  'color': color,
+                  'fields': fields,
+                  'footer': {'text': 'skvil.com'},
+              }]
+          }
+          subprocess.run(['curl', '-sf', '-X', 'POST', os.environ['DISCORD_WEBHOOK'],
+                          '-H', 'Content-Type: application/json',
+                          '-d', json.dumps(payload)])
+          PYEOF

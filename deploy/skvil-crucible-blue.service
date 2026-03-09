@@ -1,0 +1,18 @@
+[Unit]
+Description=skvil-crucible (blue)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/skvil-crucible
+Environment=CONFIG_PATH=/opt/skvil-crucible/config.toml
+Environment=LISTEN_OVERRIDE=127.0.0.1:4000
+Environment=RUST_LOG=skvil_crucible=info,tower_http=debug
+ExecStart=/opt/skvil-crucible/skvil-crucible
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=180
+
+[Install]
+WantedBy=multi-user.target

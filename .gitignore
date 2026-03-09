@@ -1,0 +1,9 @@
+/target/
+*.db
+*.db-shm
+*.db-wal
+data/
+.env
+config.local.toml
+.mcp.json
+.claude/
